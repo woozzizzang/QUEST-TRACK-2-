@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>친구와 함께하는 게임</title>
+<style>
+  :root {
+    --bg: #f4f6fb; --card: #fff; --ink: #1d2433; --sub: #5b6475; --line: #dde2ec;
+    --main: #3557d4; --main-ink: #fff; --on: #1f9d55; --off: #9aa3b2; --bad: #b42318; --bad-bg: #fdecea;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Malgun Gothic", sans-serif; background: var(--bg); color: var(--ink); }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 22px; margin: 4px 0 2px; }
+  .status { color: var(--sub); font-size: 14px; margin: 0 0 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 12px; }
+  h2 { font-size: 16px; margin: 0 0 10px; }
+  button { font: inherit; border: 0; border-radius: 8px; padding: 10px 16px; background: var(--main); color: var(--main-ink); cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  input { font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .code { font-size: 28px; font-weight: 700; letter-spacing: 6px; font-family: ui-monospace, Consolas, monospace; }
+  #joinCode { width: 7.5em; text-transform: uppercase; letter-spacing: 3px; font-family: ui-monospace, Consolas, monospace; }
+  #joinName { flex: 1; min-width: 8em; }
+  .error { background: var(--bad-bg); color: var(--bad); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; white-space: pre-wrap; }
+  .room-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .room-head .code { font-size: 20px; letter-spacing: 3px; }
+  .layout { display: grid; grid-template-columns: 180px 1fr; gap: 12px; }
+  @media (max-width: 600px) { .layout { grid-template-columns: 1fr; } }
+  #people { list-style: none; margin: 0; padding: 0; }
+  #people li { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--off); flex: none; }
+  .on .dot { background: var(--on); }
+  .who { overflow-wrap: anywhere; }
+  .state { font-size: 12px; color: var(--sub); margin-left: auto; white-space: nowrap; }
+  .on .state { color: var(--on); }
+  .game { text-align: center; }
+  #count { font-size: 120px; font-weight: 800; line-height: 1.1; margin: 8px 0 16px; font-variant-numeric: tabular-nums; }
+  #plusBtn { font-size: 28px; font-weight: 700; padding: 14px 48px; border-radius: 14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>친구와 함께하는 게임</h1>
+  <p class="status" id="status">로그인하는 중…</p>
+  <div class="error" id="error" hidden></div>
+
+  <!-- 방 밖 -->
+  <section id="lobby" hidden>
+    <div class="card">
+      <h2>① 방 만들기</h2>
+      <div class="row">
+        <button id="createBtn" type="button">방 만들기</button>
+        <span class="code" id="newCode" aria-live="polite"></span>
+      </div>
+      <p class="status" id="newCodeHelp" hidden>이 코드를 친구에게 알려 주고, 아래에 별명을 적고 들어가세요.</p>
+    </div>
+    <div class="card">
+      <h2>② 방 코드와 별명을 넣고 들어가기</h2>
+      <form id="joinForm" class="row" autocomplete="off">
+        <input id="joinCode" placeholder="방 코드" maxlength="4" aria-label="방 코드" required>
+        <input id="joinName" placeholder="별명 (1~10글자)" maxlength="10" aria-label="별명" required>
+        <button id="joinBtn" type="submit">들어가기</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- 방 안 -->
+  <section id="room" hidden>
+    <div class="card room-head">
+      <div>방 코드 <span class="code" id="roomCode"></span></div>
+      <div class="status" id="roomMe"></div>
+    </div>
+    <div class="layout">
+      <div class="card">
+        <h2>③ 방에 있는 사람</h2>
+        <ul id="people"></ul>
+      </div>
+      <div class="card game">
+        <h2>④ 게임</h2>
+        <div id="count" aria-live="polite">…</div>
+        <button id="plusBtn" type="button">+1</button>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script type="module">
+import * as game from './realtime.js';
+
+const $ = id => document.getElementById(id);
+const errorBox = $('error');
+const showError = e => { errorBox.textContent = typeof e === 'string' ? e : game.explain(e); errorBox.hidden = false; };
+const clearError = () => { errorBox.hidden = true; errorBox.textContent = ''; };
+
+// 서버가 준 값을 그리는 함수들 (글은 textContent 로만 넣는다)
+const view = {
+  people(list) {
+    $('people').replaceChildren(...list.map(p => {
+      const li = document.createElement('li');
+      li.className = p.online ? 'on' : 'off';
+      li.dataset.uid = p.uid;
+      const dot = document.createElement('span'); dot.className = 'dot';
+      const who = document.createElement('span'); who.className = 'who'; who.textContent = p.name + (p.me ? ' (나)' : '');
+      const state = document.createElement('span'); state.className = 'state'; state.textContent = p.online ? '들어와 있음' : '나감';
+      li.append(dot, who, state);
+      return li;
+    }));
+  },
+  count(n) { $('count').textContent = String(n); },
+  error: showError,
+};
+
+const show = which => { $('lobby').hidden = which !== 'lobby'; $('room').hidden = which !== 'room'; };
+
+async function enter(code, name) {
+  $('count').textContent = '…';
+  await game.joinRoom(code, name, view);
+  localStorage.setItem('game-name', name);
+  history.replaceState(null, '', '#' + code); // 새로 고침해도 이 방으로 돌아오게 (뒤로 가기 기록은 늘리지 않음)
+  $('roomCode').textContent = code;
+  $('roomMe').textContent = `내 별명: ${name}`;
+  $('status').textContent = '방에 들어왔어요. 누가 +1 을 눌러도 두 화면의 숫자가 같이 올라가요.';
+  show('room');
+  $('plusBtn').focus();
+}
+
+// ① 방 만들기
+$('createBtn').addEventListener('click', async () => {
+  clearError();
+  $('createBtn').disabled = true;
+  try {
+    const code = await game.createRoom();
+    $('newCode').textContent = code;
+    $('newCodeHelp').hidden = false;
+    $('joinCode').value = code;
+    $('joinName').focus();
+  } catch (e) { showError(e); }
+  $('createBtn').disabled = false;
+});
+
+// ② 들어가기
+$('joinForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  clearError();
+  const code = $('joinCode').value.trim().toUpperCase();
+  const name = $('joinName').value.trim();
+  if (!game.CODE_RE.test(code)) return showError('방 코드는 영어 대문자와 숫자 네 글자예요.');
+  if (name.length < 1 || name.length > game.NAME_MAX) return showError(`별명은 1~${game.NAME_MAX}글자로 적어 주세요.`);
+  $('joinBtn').disabled = true;
+  try { await enter(code, name); } catch (e) { showError(e); }
+  $('joinBtn').disabled = false;
+});
+$('joinCode').addEventListener('input', e => { e.target.value = e.target.value.toUpperCase(); });
+
+// ④ +1 (숫자는 서버가 받아 준 뒤에 state/count 를 보고 바뀐다)
+$('plusBtn').addEventListener('click', async () => {
+  clearError();
+  try { await game.plusOne(); } catch (e) { showError(e); }
+});
+
+// 시작: 저절로 익명 로그인 → 주소에 방 코드가 있고 들어온 적 있는 방이면 바로 들어감
+try {
+  await game.login();
+  $('status').textContent = '준비됐어요. 방을 만들거나 방 코드로 들어가세요.';
+  $('joinName').value = localStorage.getItem('game-name') || '';
+  const code = location.hash.slice(1).toUpperCase();
+  let entered = false;
+  if (game.CODE_RE.test(code)) {
+    $('joinCode').value = code;
+    const name = await game.myNameIn(code);
+    if (name) { await enter(code, name); entered = true; }
+  }
+  if (!entered) show('lobby');
+  document.body.dataset.ready = '1';
+} catch (e) {
+  $('status').textContent = '시작하지 못했어요.';
+  show('lobby');
+  showError(e);
+  document.body.dataset.ready = 'error';
+}
+</script>
+</body>
+</html>
