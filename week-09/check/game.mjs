@@ -1,10 +1,10 @@
-// +1 게임 확인 도구
+// 숫자 지우기 게임 확인 도구
 // 쓰는 법 (QUEST-TRACK-2- 폴더에서):  node week-09/check/game.mjs
 // 이 폴더를 작은 웹 서버(localhost)로 열고, 시험용 브라우저 두 개(A, B)를 띄워서
-// 방 만들기 · 들어가기 · 들어와 있는지 · +1 을 실제 Firebase 에 대고 확인한다.
+// 방 만들기 · 들어가기 · 들어와 있는지 · 숫자 지우기 한 판 · 한 판 더 · 구경을 실제 Firebase 에 대고 확인한다.
 // 규칙: 새로 로그인하지 않는다. A 와 B 는 늘 browser-A, browser-B 폴더를 다시 써서
 //       처음 한 번 만든 익명 계정 그대로 들어간다. (testers.json 에 적어 두고 매번 같은지 본다)
-// (확인할 때마다 apps/woozzizzang/rooms 아래에 연습 방이 하나 생긴다)
+// (확인할 때마다 apps/woozzizzang/rooms 아래에 연습 방이 두 개 생긴다)
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
@@ -81,9 +81,20 @@ const people = t => t.ev(`[...document.querySelectorAll('#people li')].map(li =>
 const stateOf = name => `[...document.querySelectorAll('#people li')].find(li => li.querySelector('.who').textContent.startsWith(${JSON.stringify(name)}))?.className`;
 const errText = t => t.ev(`document.getElementById('error').hidden ? '' : document.getElementById('error').textContent`);
 const uidOf = t => t.ev(`(async () => (await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js')).getAuth().currentUser?.uid)()`);
-const countOf = t => t.ev(`document.getElementById('count').textContent`);
-const click = (t, n = 1) => t.ev(`for (let i = 0; i < ${n}; i++) document.getElementById('plusBtn').click()`);
-const showsCount = (t, n, ms) => t.until(`document.getElementById('count').textContent === '${n}'`, ms);
+const G = t => t.ev(`({
+  turn: document.getElementById('turn').textContent,
+  p1: document.getElementById('seat-p1').innerText.replace(/\\s+/g, ' ').trim(),
+  p2: document.getElementById('seat-p2').innerText.replace(/\\s+/g, ' ').trim(),
+  gone: document.querySelectorAll('#board .cell.gone').length,
+  picks: document.getElementById('picks').checkVisibility(),
+  last: document.getElementById('last').textContent,
+  result: document.getElementById('result').checkVisibility() ? document.getElementById('result').textContent : '',
+  again: document.getElementById('againBtn').checkVisibility(),
+  againInfo: document.getElementById('againInfo').hidden ? '' : document.getElementById('againInfo').textContent,
+})`);
+const seen = (t, sel) => t.ev(`!!document.querySelector(${JSON.stringify(sel)})?.checkVisibility()`);
+const gone = (t, n, ms) => t.until(`document.querySelectorAll('#board .cell.gone').length === ${n}`, ms);
+const pick = (t, n) => t.ev(`document.querySelector('#picks button[data-n="${n}"]').click()`);
 
 try {
   const a = await browser('A', 9341);
@@ -123,47 +134,114 @@ try {
   check(await a.until(`${stateOf('나래')} === 'on'`) >= 0, 'A 화면: 나래가 들어와 있음', JSON.stringify(await people(a)));
   check(await b.until(`${stateOf('가람')} === 'on'`) >= 0, 'B 화면: 가람이 들어와 있음', JSON.stringify(await people(b)));
 
-  // ④ 큰 숫자와 +1
-  check(await showsCount(a, 0) >= 0 && await showsCount(b, 0) >= 0, '처음 숫자는 두 화면 모두 0', `${await countOf(a)} / ${await countOf(b)}`);
-  const fontPx = await a.ev(`parseFloat(getComputedStyle(document.getElementById('count')).fontSize)`);
-  check(fontPx >= 80, '숫자가 크게 보임', `${fontPx}px`);
-  check(await a.ev(`document.getElementById('plusBtn').textContent`) === '+1', '"+1" 버튼이 보임');
-
-  let t0 = Date.now();
-  await click(a);
-  check(await showsCount(b, 1) >= 0 && await showsCount(a, 1) >= 0, 'A 가 누르면 두 화면 모두 1', `B 화면까지 ${Date.now() - t0}ms`);
-  t0 = Date.now();
-  await click(b);
-  check(await showsCount(a, 2) >= 0 && await showsCount(b, 2) >= 0, 'B 가 누르면 두 화면 모두 2', `A 화면까지 ${Date.now() - t0}ms`);
-
-  // 둘이 동시에 마구 누르기: A 5번 + B 5번 → 12
-  await Promise.all([click(a, 5), click(b, 5)]);
-  const okA = await showsCount(a, 12, 15000), okB = await showsCount(b, 12, 15000);
-  check(okA >= 0 && okB >= 0, '둘이 동시에 5번씩 눌러도 하나도 안 빠지고 두 화면 모두 12', `${await countOf(a)} / ${await countOf(b)}`);
-
-  // 게임 값이 state 칸에 있는지 (서버에서 직접 읽어 봄)
-  const server = await a.ev(`(async () => {
+  // ④ 숫자 지우기
+  const read = path => a.ev(`(async () => {
     const { getDatabase, ref, get } = await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js');
-    const s = (await get(ref(getDatabase(), 'apps/woozzizzang/rooms/${code}'))).val();
-    return { count: s?.state?.count, keys: Object.keys(s || {}).sort() };
+    return (await get(ref(getDatabase(), 'apps/woozzizzang/rooms/${path}'))).val();
   })()`);
-  check(server.count === 12, '서버의 state/count 도 12', JSON.stringify(server));
-  check(!server.keys.includes('messages') && !server.keys.includes('count'), '게임 값은 state 칸에만 있음', server.keys.join(', '));
+  const tryErase = (t, n) => t.ev(`(async () => { try { await (await import('./realtime.js')).erase(${n}); return 'ok'; } catch (e) { return 'no'; } })()`);
+  const nameless = x => x.replace(' (나)', '');
 
-  // 같은 브라우저로 다시 열면 같은 사람으로 같은 숫자를 봄
+  let ga = await G(a), gb = await G(b);
+  check(/내 차례/.test(ga.turn) && /가람 님 차례/.test(gb.turn), '두 사람이 모이면 바로 시작: 먼저 들어온 가람 차례', `A: ${ga.turn} / B: ${gb.turn}`);
+  check(nameless(ga.p1) === '가람 0' && nameless(ga.p2) === '나래 0' && nameless(gb.p1) === '가람 0' && nameless(gb.p2) === '나래 0', '점수판이 두 화면 모두 가람 0 : 0 나래', `A: ${ga.p1} | ${ga.p2} / B: ${gb.p1} | ${gb.p2}`);
+  check(ga.picks && !gb.picks, '지우기 단추는 차례인 A 에게만 보임');
+  check(await a.ev(`document.querySelectorAll('#board .cell').length`) === 21, '숫자판에 1~21 이 있음');
+  check(await tryErase(b, 1) === 'no' && (await read(code + '/state/count')) === 0, '차례가 아닌 B 는 (코드로 억지로 해도) 못 지움');
+  check(await tryErase(a, 4) === 'no' && (await read(code + '/state/count')) === 0, '한 번에 4개는 못 지움');
+
+  await a.shot('2-시작-A');
+  let t0 = Date.now();
+  await pick(a, 3);
+  check(await gone(b, 3) >= 0 && await gone(a, 3) >= 0, 'A 가 3개 지우면 두 화면 모두 1~3 이 지워짐', `B 화면까지 ${Date.now() - t0}ms`);
+  ga = await G(a); gb = await G(b);
+  check(/나래 님 차례/.test(ga.turn) && /내 차례/.test(gb.turn), '차례가 나래로 넘어감 (두 화면 같음)', `A: ${ga.turn} / B: ${gb.turn}`);
+  check(/1~3/.test(ga.last) && /1~3/.test(gb.last), '누가 몇을 지웠는지 보임', `A: ${ga.last} / B: ${gb.last}`);
+
+  // B 는 숫자판의 5 를 눌러서 4~5 (2개) 지우기. 7 은 4개라서 못 누름
+  check(await b.ev(`document.querySelector('#board .cell[data-n="7"]').disabled && !document.querySelector('#board .cell[data-n="6"]').disabled`), 'B 화면: 4~6 만 누를 수 있고 7 은 못 누름');
+  await b.ev(`document.querySelector('#board .cell[data-n="5"]').click()`);
+  check(await gone(a, 5) >= 0, 'B 가 숫자판의 5 를 누르면 4~5 가 지워짐', `${(await G(a)).gone}`);
+
+  // 끝까지: A3→8, B3→11, A3→14, B3→17, A3→20, B 는 21 만 남음
+  const plan = [[a, 3, 8], [b, 3, 11], [a, 3, 14], [b, 3, 17], [a, 3, 20]];
+  let ok = true;
+  for (const [t, n, to] of plan) { await t.until(`!document.getElementById('picks').hidden`); await pick(t, n); ok = ok && (await gone(a, to) >= 0) && (await gone(b, to) >= 0); }
+  check(ok, '번갈아 지워서 20 까지 지움 (두 화면 같음)', `${(await G(a)).gone} / ${(await G(b)).gone}`);
+  await b.until(`!document.getElementById('picks').hidden`);
+  check(await b.ev(`document.querySelector('#picks [data-n="2"]').disabled && document.querySelector('#picks [data-n="3"]').disabled`), '21 만 남으면 2개·3개 지우기는 못 누름');
+  await b.shot('3-마지막-B');
+  await pick(b, 1);
+  await a.until(`!document.getElementById('result').hidden`, 10000);
+  await b.until(`!document.getElementById('result').hidden`, 10000);
+  ga = await G(a); gb = await G(b);
+  check(/내가 이겼어요/.test(ga.result) && /가람 님이 이겼어요/.test(gb.result) && /나래 님이 21/.test(gb.result), '21 을 지운 나래가 짐: A "내가 이겼어요", B "가람 님이 이겼어요"', `A: ${ga.result} / B: ${gb.result}`);
+  check(nameless(ga.p1) === '가람 1' && nameless(gb.p1) === '가람 1' && nameless(ga.p2) === '나래 0' && nameless(gb.p2) === '나래 0', '점수 1 : 0 이 두 화면 같음', `A: ${ga.p1} | ${ga.p2} / B: ${gb.p1} | ${gb.p2}`);
+  check(ga.again && gb.again && !ga.picks && !gb.picks, '끝나면 지우기 단추 대신 "한 판 더" 가 둘 다 보임');
+  check(await tryErase(a, 1) === 'no', '끝난 판에서는 더 못 지움');
+  check(!(await seen(a, '#picks button')) && !(await seen(b, '#picks button')), '끝난 판에서는 지우기 단추가 눈에 안 보임');
+  await a.shot('4-끝-A');
+  await b.shot('4-끝-B');
+
+  // 한 판 더: 한 명만 누르면 그대로, 둘 다 누르면 새 판 (이번엔 나래 먼저)
+  await a.ev(`document.getElementById('againBtn').click()`);
+  await b.until(`/가람 ✔/.test(document.getElementById('againInfo').textContent)`);
+  ga = await G(a); gb = await G(b);
+  check(!ga.again && gb.again && /나래 기다리는 중/.test(ga.againInfo) && /가람 ✔/.test(gb.againInfo) && ga.gone === 21, 'A 만 누르면 아직 새 판 아님 (A 는 단추가 사라지고, 두 화면에 가람 ✔)', `A: ${ga.againInfo} / B: ${gb.againInfo}`);
+  await b.ev(`document.getElementById('againBtn').click()`);
+  check(await gone(a, 0, 10000) >= 0 && await gone(b, 0, 10000) >= 0, '둘 다 누르면 새 판: 숫자판이 다시 1~21');
+  ga = await G(a); gb = await G(b);
+  check(/나래 님 차례/.test(ga.turn) && /내 차례/.test(gb.turn), '두 번째 판은 나래가 먼저', `A: ${ga.turn} / B: ${gb.turn}`);
+  check(nameless(ga.p1) === '가람 1' && nameless(gb.p2) === '나래 0' && !ga.result && !gb.result, '점수는 1 : 0 그대로, 결과 글은 사라짐');
+
+  // state 칸 확인
+  const room1 = await read(code);
+  check(Object.keys(room1).sort().join(',') === 'members,online,owner,state', '방에는 owner, members, online, state 칸만 있음', Object.keys(room1).sort().join(', '));
+  console.log('state 칸:', JSON.stringify(room1.state));
+
+  // 새로 고침해도 같은 자리
   await b.open(PAGE + '#' + code);
-  check(await b.until(`!document.getElementById('room').hidden`) >= 0, 'B 를 새로 고침하면 바로 방으로 돌아옴');
+  check(await b.until(`!document.getElementById('room').hidden && /내 차례/.test(document.getElementById('turn').textContent)`) >= 0, 'B 를 새로 고침해도 같은 자리, 같은 차례');
   check(await uidOf(b) === uidB, '새로 고침해도 같은 사람(uid)');
-  check(await showsCount(b, 12) >= 0, '돌아온 B 화면도 12', await countOf(b));
+  check(Object.keys((await read(code + '/state/players'))).length === 2, '자리는 그대로 두 개');
   check(await a.until(`${stateOf('나래')} === 'on'`, 15000) >= 0, 'A 화면: 나래가 다시 들어와 있음');
-  check((await people(a)).length === 2, '사람은 그대로 두 명', JSON.stringify(await people(a)));
 
-  await sleep(500);
-  await a.shot('2-방안-A');
+  await sleep(400);
   await b.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await sleep(300);
-  await b.shot('3-방안-B-폰');
-  console.log('방 코드:', code);
+  await b.shot('5-두번째판-B-폰');
+  await b.send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 760, deviceScaleFactor: 1, mobile: false });
+
+  // ⑤ 세 번째 사람은 구경
+  // 시험용 브라우저는 두 개뿐이라(새로 로그인하지 않기), 연습 방 하나를 더 만들어서
+  // A 와 "가짜 친구" 가 두 자리를 먼저 차지한 것처럼 state 칸을 채워 두고 B 를 세 번째로 들여보낸다.
+  await a.open(PAGE);
+  await a.ev(`document.getElementById('createBtn').click()`);
+  await a.until(`/^[A-Z0-9]{4}$/.test(document.getElementById('newCode').textContent)`);
+  const code2 = await a.ev(`document.getElementById('newCode').textContent`);
+  await a.ev(`document.getElementById('joinName').value='가람'; document.getElementById('joinForm').requestSubmit()`);
+  await a.until(`/기다리는 중/.test(document.getElementById('turn').textContent)`);
+  ga = await G(a);
+  check(/기다리는 중.*1\/2/.test(ga.turn) && /빈자리/.test(ga.p2) && !ga.picks, '혼자 있으면 "친구를 기다리는 중 (1/2)", 빈자리, 단추 없음', `${ga.turn} · ${ga.p2}`);
+  await a.ev(`(async () => {
+    const { getDatabase, ref, update } = await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js');
+    await update(ref(getDatabase(), 'apps/woozzizzang/rooms/${code2}/state'), {
+      'players/p2': { uid: 'test-friend', name: '친구' }, phase: 'playing', count: 0, turn: 'p2', starter: 'p2', score: { p1: 0, p2: 0 }, round: 1 });
+  })()`);
+  await b.open(PAGE);
+  await b.ev(`document.getElementById('joinCode').value='${code2}'; document.getElementById('joinName').value='나래'; document.getElementById('joinForm').requestSubmit()`);
+  await b.until(`!document.getElementById('room').hidden && /차례/.test(document.getElementById('turn').textContent)`);
+  gb = await G(b);
+  check(/친구 님 차례.*구경 중/.test(gb.turn) && !gb.picks, '세 번째로 들어온 B: "구경 중", 지우기 단추 없음', gb.turn);
+  check(await b.ev(`[...document.querySelectorAll('#board .cell')].every(c => c.disabled)`), '구경하는 사람은 숫자판도 못 누름');
+  check(!(await seen(b, '#picks button')), '구경하는 사람 화면에 지우기 단추가 눈에 안 보임');
+  check(await b.ev(`[...document.querySelectorAll('#people .who')].every(w => w.getBoundingClientRect().height < 30)`), '사람 목록 이름이 한 줄로 보임 (세로로 꺾이지 않음)');
+  check(await b.until(`${stateOf('나래')} === 'on' && [...document.querySelectorAll('#people li')].find(li => li.textContent.includes('나래')).textContent.includes('구경')`) >= 0, '사람 목록에 나래는 "구경", 가람은 "선수"', JSON.stringify(await people(b)));
+  await b.ev(`(async () => { try { await (await import('./realtime.js')).erase(1); } catch {} })()`);
+  const st2 = await read(code2 + '/state');
+  check(st2.count === 0 && st2.players.p1.uid === uidA && st2.players.p2.uid === 'test-friend' && !st2.players.p3, '구경하는 사람은 (코드로 억지로 해도) 못 지우고 자리도 안 생김');
+  await b.shot('6-구경-B');
+  console.log('방 코드:', code, '/ 구경 시험 방:', code2);
 } catch (e) {
   fail++; console.log('확인 도중 문제:', e.message);
 }

@@ -10,6 +10,7 @@
     --main: #3557d4; --main-ink: #fff; --on: #1f9d55; --off: #9aa3b2; --bad: #b42318; --bad-bg: #fdecea;
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; } /* hidden 을 붙이면 flex 칸이어도 꼭 숨김 */
   body { margin: 0; font-family: system-ui, -apple-system, "Malgun Gothic", sans-serif; background: var(--bg); color: var(--ink); }
   .wrap { max-width: 720px; margin: 0 auto; padding: 16px; }
   h1 { font-size: 22px; margin: 4px 0 2px; }
@@ -26,18 +27,44 @@
   .error { background: var(--bad-bg); color: var(--bad); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; white-space: pre-wrap; }
   .room-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
   .room-head .code { font-size: 20px; letter-spacing: 3px; }
-  .layout { display: grid; grid-template-columns: 180px 1fr; gap: 12px; }
+  .layout { display: grid; grid-template-columns: 220px 1fr; gap: 12px; }
   @media (max-width: 600px) { .layout { grid-template-columns: 1fr; } }
   #people { list-style: none; margin: 0; padding: 0; }
   #people li { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
   .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--off); flex: none; }
   .on .dot { background: var(--on); }
-  .who { overflow-wrap: anywhere; }
+  .who { flex: 1; min-width: 3em; overflow-wrap: anywhere; word-break: keep-all; }
   .state { font-size: 12px; color: var(--sub); margin-left: auto; white-space: nowrap; }
   .on .state { color: var(--on); }
+  .role { font-size: 11px; color: var(--sub); border: 1px solid var(--line); border-radius: 6px; padding: 0 4px; flex: none; }
   .game { text-align: center; }
-  #count { font-size: 120px; font-weight: 800; line-height: 1.1; margin: 8px 0 16px; font-variant-numeric: tabular-nums; }
-  #plusBtn { font-size: 28px; font-weight: 700; padding: 14px 48px; border-radius: 14px; }
+  .goal { color: var(--sub); margin: 0 0 12px; font-size: 14px; }
+  .score { display: flex; justify-content: center; align-items: center; gap: 12px; margin-bottom: 8px; }
+  .seat { min-width: 110px; padding: 8px 10px; border: 2px solid var(--line); border-radius: 12px; }
+  .seat .name { display: block; font-size: 14px; overflow-wrap: anywhere; }
+  .seat .pts { display: block; font-size: 32px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .seat.turn { border-color: var(--main); background: #eef2ff; }
+  .seat.empty { color: var(--off); border-style: dashed; }
+  .vs { font-size: 24px; color: var(--sub); }
+  #turn { font-size: 20px; font-weight: 700; margin: 8px 0; min-height: 1.4em; }
+  #turn.mine { color: var(--main); }
+  #board { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; max-width: 420px; margin: 0 auto 8px; }
+  #board .cell { aspect-ratio: 1; display: flex; align-items: center; justify-content: center; padding: 0;
+    font-size: 18px; font-weight: 700; border-radius: 10px; background: #fff; color: var(--ink); border: 2px solid var(--line); }
+  #board .cell.gone { background: #eceff5; color: var(--off); text-decoration: line-through; border-color: transparent; }
+  #board .cell.just { background: #ffe9a8; color: #6b4e00; }
+  #board .cell.can { border-color: var(--main); color: var(--main); }
+  #board .cell.end { border-color: var(--bad); color: var(--bad); }
+  #board .cell.end.gone { background: var(--bad-bg); }
+  #board .cell:disabled { opacity: 1; }
+  #last { color: var(--sub); font-size: 14px; margin: 0 0 10px; min-height: 1.3em; }
+  .picks { justify-content: center; }
+  .picks button { font-size: 18px; font-weight: 700; padding: 12px 18px; }
+  #result { font-size: 24px; font-weight: 800; margin: 4px 0 10px; }
+  #result.win { color: var(--on); }
+  #result.lose { color: var(--bad); }
+  #againBtn { font-size: 18px; font-weight: 700; padding: 12px 28px; }
+  #againInfo { color: var(--sub); font-size: 14px; margin: 8px 0 0; }
 </style>
 </head>
 <body>
@@ -78,9 +105,24 @@
         <ul id="people"></ul>
       </div>
       <div class="card game">
-        <h2>④ 게임</h2>
-        <div id="count" aria-live="polite">…</div>
-        <button id="plusBtn" type="button">+1</button>
+        <h2>④ 숫자 지우기</h2>
+        <p class="goal">1부터 21까지 차례대로, 한 번에 1~3개씩 지워요. <b>21 을 지운 사람이 져요.</b></p>
+        <div class="score">
+          <div class="seat" id="seat-p1"><span class="name"></span><span class="pts"></span></div>
+          <span class="vs">:</span>
+          <div class="seat" id="seat-p2"><span class="name"></span><span class="pts"></span></div>
+        </div>
+        <p id="turn" aria-live="polite">…</p>
+        <div id="board"></div>
+        <p id="last"></p>
+        <div class="row picks" id="picks" hidden>
+          <button type="button" data-n="1">1개 지우기</button>
+          <button type="button" data-n="2">2개 지우기</button>
+          <button type="button" data-n="3">3개 지우기</button>
+        </div>
+        <p id="result" hidden></p>
+        <button id="againBtn" type="button" hidden>한 판 더</button>
+        <p id="againInfo" hidden></p>
       </div>
     </div>
   </section>
@@ -94,6 +136,8 @@ const errorBox = $('error');
 const showError = e => { errorBox.textContent = typeof e === 'string' ? e : game.explain(e); errorBox.hidden = false; };
 const clearError = () => { errorBox.hidden = true; errorBox.textContent = ''; };
 
+let shown = { count: 0 }; // 지금 화면에 그려 둔 게임 값 (서버가 준 값)
+
 // 서버가 준 값을 그리는 함수들 (글은 textContent 로만 넣는다)
 const view = {
   people(list) {
@@ -103,27 +147,82 @@ const view = {
       li.dataset.uid = p.uid;
       const dot = document.createElement('span'); dot.className = 'dot';
       const who = document.createElement('span'); who.className = 'who'; who.textContent = p.name + (p.me ? ' (나)' : '');
+      const role = document.createElement('span'); role.className = 'role'; role.textContent = p.role;
       const state = document.createElement('span'); state.className = 'state'; state.textContent = p.online ? '들어와 있음' : '나감';
-      li.append(dot, who, state);
+      li.append(dot, who, role, state);
       return li;
     }));
   },
-  count(n) { $('count').textContent = String(n); },
+  game(g) {
+    shown = g;
+    // 점수판: 두 자리와 이긴 판 수, 지금 차례
+    for (const [i, p] of g.players.entries()) {
+      const box = $('seat-p' + (i + 1));
+      box.className = 'seat' + (p ? '' : ' empty') + (p?.turn ? ' turn' : '');
+      box.querySelector('.name').textContent = p ? p.name + (p.me ? ' (나)' : '') : '빈자리';
+      box.querySelector('.pts').textContent = p ? String(p.score) : '-';
+    }
+    // 차례 글
+    const turn = $('turn');
+    turn.className = g.myTurn ? 'mine' : '';
+    if (g.phase === 'waiting') turn.textContent = `친구를 기다리는 중… (${g.players.filter(Boolean).length}/2)`;
+    else if (g.phase === 'over') turn.textContent = `${g.round}번째 판 끝`;
+    else if (g.myTurn) turn.textContent = '내 차례예요! 1~3개를 지워요';
+    else turn.textContent = `${g.turnName} 님 차례예요` + (g.spectator ? ' (구경 중)' : '');
+    // 숫자판: 지운 숫자는 줄 긋기, 바로 앞에 지운 숫자는 노랗게, 내 차례면 지울 수 있는 숫자는 파랗게
+    const canUpTo = g.myTurn ? Math.min(g.count + game.MAX_PICK, game.LAST) : 0;
+    [...$('board').children].forEach((cell, i) => {
+      const n = i + 1;
+      const gone = n <= g.count;
+      const just = g.last && n >= g.last.from && n <= g.last.to;
+      const can = !gone && n <= canUpTo;
+      cell.className = 'cell' + (gone ? ' gone' : '') + (just ? ' just' : '') + (can ? ' can' : '') + (n === game.LAST ? ' end' : '');
+      cell.disabled = !can;
+    });
+    $('last').textContent = !g.last ? (g.phase === 'playing' ? `${g.round}번째 판 시작!` : '')
+      : `${g.last.me ? '내가' : g.last.name + ' 님이'} ${g.last.from === g.last.to ? g.last.from : g.last.from + '~' + g.last.to} 을 지웠어요`;
+    // 지우기 단추 (내 차례일 때만)
+    $('picks').hidden = !g.myTurn;
+    $('picks').querySelectorAll('button').forEach(b => {
+      const n = Number(b.dataset.n), to = g.count + n;
+      b.disabled = to > game.LAST;
+      b.textContent = `${n}개 지우기 (${n === 1 ? to : g.count + 1 + '~' + to})`;
+    });
+    // 끝났을 때: 이긴 사람, 한 판 더
+    const over = g.phase === 'over' && g.winner;
+    $('result').hidden = !over;
+    $('againBtn').hidden = true;
+    $('againInfo').hidden = !over;
+    if (over) {
+      $('result').className = g.mySeat ? (g.winner.me ? 'win' : 'lose') : '';
+      $('result').textContent = (g.winner.me ? '🎉 내가 이겼어요!' : `${g.winner.name} 님이 이겼어요!`) + ` (${g.loser.name} 님이 21 을 지웠어요)`;
+      const meP = g.players.find(p => p?.me);
+      $('againBtn').hidden = !meP || meP.again;
+      $('againInfo').textContent = '한 판 더: ' + g.players.map(p => `${p.name}${p.me ? '(나)' : ''} ${p.again ? '✔' : '기다리는 중'}`).join(' · ')
+        + (g.spectator ? '' : ' — 둘 다 누르면 새 판이 시작돼요');
+    }
+  },
   error: showError,
 };
+
+// 숫자판 1~21 만들기 (지울 수 있는 숫자를 눌러도 거기까지 지워짐)
+$('board').replaceChildren(...Array.from({ length: game.LAST }, (_, i) => {
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'cell'; b.textContent = String(i + 1); b.dataset.n = String(i + 1); b.disabled = true;
+  return b;
+}));
 
 const show = which => { $('lobby').hidden = which !== 'lobby'; $('room').hidden = which !== 'room'; };
 
 async function enter(code, name) {
-  $('count').textContent = '…';
+  $('turn').textContent = '…';
   await game.joinRoom(code, name, view);
   localStorage.setItem('game-name', name);
   history.replaceState(null, '', '#' + code); // 새로 고침해도 이 방으로 돌아오게 (뒤로 가기 기록은 늘리지 않음)
   $('roomCode').textContent = code;
   $('roomMe').textContent = `내 별명: ${name}`;
-  $('status').textContent = '방에 들어왔어요. 누가 +1 을 눌러도 두 화면의 숫자가 같이 올라가요.';
+  $('status').textContent = '방에 들어왔어요. 먼저 들어온 두 사람이 하고, 세 번째부터는 구경해요.';
   show('room');
-  $('plusBtn').focus();
 }
 
 // ① 방 만들기
@@ -154,10 +253,27 @@ $('joinForm').addEventListener('submit', async e => {
 });
 $('joinCode').addEventListener('input', e => { e.target.value = e.target.value.toUpperCase(); });
 
-// ④ +1 (숫자는 서버가 받아 준 뒤에 state/count 를 보고 바뀐다)
-$('plusBtn').addEventListener('click', async () => {
+// ④ 지우기 (화면은 서버가 받아 준 뒤에 state 를 보고 바뀐다)
+let busy = false;
+async function erase(n) {
+  if (busy) return; // 한 번 누른 게 서버에 갈 때까지는 다시 못 누름
+  busy = true;
   clearError();
-  try { await game.plusOne(); } catch (e) { showError(e); }
+  try { await game.erase(n); } catch (e) { showError(e); }
+  busy = false;
+}
+$('picks').addEventListener('click', e => { const b = e.target.closest('button'); if (b && !b.disabled) erase(Number(b.dataset.n)); });
+$('board').addEventListener('click', e => {
+  const b = e.target.closest('button.can'); if (!b) return;
+  erase(Number(b.dataset.n) - shown.count); // 지금 화면의 마지막 지운 숫자부터 누른 숫자까지
+});
+
+// 끝난 뒤 한 판 더 (둘 다 눌러야 새 판)
+$('againBtn').addEventListener('click', async () => {
+  clearError();
+  $('againBtn').disabled = true;
+  try { await game.again(); } catch (e) { showError(e); }
+  $('againBtn').disabled = false;
 });
 
 // 시작: 저절로 익명 로그인 → 주소에 방 코드가 있고 들어온 적 있는 방이면 바로 들어감
