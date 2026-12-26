@@ -28,6 +28,7 @@ const ROOMS = `apps/${APP_ID}/rooms`;
 export const NAME_MAX = 10;              // 규칙: 별명 1~10글자
 export const LAST = 21;                  // 1 부터 21 까지. 21 을 지운 사람이 진다
 export const MAX_PICK = 3;               // 한 번에 1~3개
+export const WAIT_MS = 20000;            // 게임 중에 친구가 나가면 20초 기다린다
 export const CODE_RE = /^[A-Z0-9]{4}$/;  // 규칙: 방 코드는 대문자·숫자 네 글자
 
 const app = initializeApp(firebaseConfig);
@@ -36,6 +37,11 @@ const db = getDatabase(app);
 
 let me = null;   // 로그인한 사람 (익명)
 let room = null; // 지금 들어가 있는 방
+
+// 서버 시각 = 내 컴퓨터 시각 + 차이. 두 화면이 같은 "남은 시간" 을 보도록 서버 시각으로 잰다.
+let serverOffset = 0;
+onValue(ref(db, '.info/serverTimeOffset'), s => { serverOffset = s.val() || 0; });
+export const serverNow = () => Date.now() + serverOffset;
 
 // ── 로그인 ───────────────────────────────────────────
 // 같은 브라우저로 돌아오면 저장된 익명 계정을 그대로 쓰고, 없을 때만 새로 만든다.
@@ -91,13 +97,16 @@ export async function joinRoom(code, name, view) {
     code, name, base, view,
     stops: [],
     members: {}, online: {}, state: {},
+    onlineReady: false,  // online 칸을 한 번이라도 받았는지 (받기 전에는 "나갔다" 고 판단하지 않음)
+    judging: false,      // 멈춤·이어하기·시간 끝 처리를 서버에 보내는 중
+    seen: new Set(),     // 이 방에서 한 번이라도 들어와 있는 걸 본 사람 (막 들어오는 중인 친구를 "나갔다" 고 보지 않으려고)
     conn: null,          // 이 탭의 "들어와 있어요" 표시
     pendingConn: null,   // 서버가 아직 받아 주지 않은 내 표시
   };
   const fail = e => view.error(e);
 
   r.stops.push(onValue(ref(db, `${base}/members`), s => { r.members = s.val() || {}; drawPeople(r); }, fail));
-  r.stops.push(onValue(ref(db, `${base}/online`), s => { r.online = s.val() || {}; drawPeople(r); }, fail));
+  r.stops.push(onValue(ref(db, `${base}/online`), s => { r.online = s.val() || {}; r.onlineReady = true; drawPeople(r); judge(r); }, fail));
 
   // 게임 값은 모두 state 칸 하나에 있다. (어떤 값이 있는지는 아래 "게임" 부분에 적어 둠)
   r.stops.push(onValue(ref(db, `${base}/state`), s => {
@@ -105,7 +114,12 @@ export async function joinRoom(code, name, view) {
     r.state = s.val() || {};
     drawGame(r);
     drawPeople(r);
+    judge(r);
   }, fail));
+
+  // 기다리는 20초가 끝났는지 0.5초마다 본다.
+  const tick = setInterval(() => judge(r), 500);
+  r.stops.push(() => clearInterval(tick));
 
   // 서버와 이어질 때마다(처음 · 끊겼다 다시 · 돌아왔을 때) 이 탭의 표시를 새로 단다.
   r.stops.push(onValue(ref(db, '.info/connected'), s => { if (s.val() === true) markOnline(r); }));
@@ -127,6 +141,7 @@ async function markOnline(r) {
   } finally {
     if (r.pendingConn === conn.key) r.pendingConn = null;
     drawPeople(r);
+    judge(r);
   }
 }
 
@@ -157,6 +172,8 @@ addEventListener('pageshow', e => { if (e.persisted) goOnline(db); });
 //   score   : { p1, p2 }                               이긴 판 수
 //   again   : { p1: true, p2: true }                   "한 판 더" 를 누른 자리 (끝났을 때만)
 //   round   : 1, 2, 3 …                                몇 번째 판
+//   paused  : { seat, until }                          게임 중에 나간 자리와, 그때까지 기다리는 서버 시각 (나갔을 때만)
+//   reason  : 'left'                                   나간 친구가 20초 안에 안 돌아와서 끝났을 때만
 // 모든 바꾸기는 트랜잭션으로 하고 applyLocally: false 라서, 서버가 받아 준 뒤에만 화면이 바뀐다.
 const SEATS = ['p1', 'p2'];
 const other = seat => (seat === 'p1' ? 'p2' : 'p1');
@@ -188,6 +205,7 @@ export async function erase(n) {
   const res = await runTransaction(stateRef(r), st => {
     const seat = seatOf(st, me.uid);
     if (!st || st.phase !== 'playing' || !seat || st.turn !== seat) return; // 내 차례가 아님
+    if (st.paused) return; // 친구가 나가서 멈춘 동안에는 못 지움
     const from = st.count + 1, to = st.count + n;
     if (to > LAST) return; // 21 을 넘어서 지울 수는 없음
     st.count = to;
@@ -212,14 +230,66 @@ export async function again() {
   await runTransaction(stateRef(r), st => {
     const seat = seatOf(st, me.uid);
     if (!st || st.phase !== 'over' || !seat || st.again?.[seat]) return;
+    if (st.reason === 'left') return; // 친구가 안 돌아와서 끝난 판은 한 판 더가 없음 (처음 화면으로)
     st.again = { ...st.again, [seat]: true };
     if (st.again.p1 && st.again.p2) {
       const starter = other(st.starter || 'p2');
       Object.assign(st, { phase: 'playing', count: 0, turn: starter, starter, round: (st.round || 1) + 1,
-        last: null, winner: null, again: null });
+        last: null, winner: null, again: null, reason: null, paused: null });
     }
     return st;
   }, { applyLocally: false });
+}
+
+// ── 친구가 나갔을 때 ─────────────────────────────────
+// 게임 중에 선수 한 명의 탭이 모두 닫히면(online 칸에서 사라지면) 남은 선수가 state.paused 를 적어 게임을 멈춘다.
+//  · 20초 안에 돌아오면 (누구든 먼저 본 선수가) paused 를 지워서 하던 데서 이어 한다.
+//  · 20초가 지나도 안 돌아오면 남은 선수가 자기가 이긴 것으로 끝낸다 (reason: 'left').
+// 구경하는 사람은 아무것도 적지 않고 보기만 한다.
+function isOnline(r, uid) {
+  return Object.keys(r.online[uid] || {}).some(k => !(uid === me.uid && k === r.pendingConn));
+}
+
+async function judge(r) {
+  if (room !== r || r.judging || !r.onlineReady) return;
+  const st = r.state;
+  const mySeat = seatOf(st, me.uid);
+  if (!mySeat || st.phase !== 'playing') return;
+  const uidOf = seat => st.players?.[seat]?.uid;
+  for (const seat of SEATS) if (uidOf(seat) && isOnline(r, uidOf(seat))) r.seen.add(uidOf(seat));
+
+  let change = null;
+  if (st.paused) {
+    const pausedSeat = st.paused.seat;
+    if (isOnline(r, uidOf(pausedSeat))) {
+      change = s => { if (s?.paused?.seat !== pausedSeat) return; s.paused = null; return s; };          // 돌아옴 → 이어서
+    } else if (pausedSeat !== mySeat && serverNow() >= st.paused.until) {
+      change = s => {                                                                                    // 시간 끝 → 내가 이김
+        if (s?.phase !== 'playing' || s.paused?.seat !== pausedSeat || serverNow() < s.paused.until) return;
+        Object.assign(s, { phase: 'over', winner: mySeat, reason: 'left', turn: null, paused: null });
+        s.score = { ...s.score, [mySeat]: (s.score?.[mySeat] || 0) + 1 };
+        return s;
+      };
+    }
+  } else {
+    const opp = other(mySeat);
+    if (r.seen.has(uidOf(opp)) && !isOnline(r, uidOf(opp))) {
+      change = s => {                                                                                    // 친구가 나감 → 멈춤
+        if (s?.phase !== 'playing' || s.paused) return;
+        s.paused = { seat: opp, until: serverNow() + WAIT_MS };
+        return s;
+      };
+    }
+  }
+  if (!change) return;
+  r.judging = true;
+  try {
+    await runTransaction(stateRef(r), change, { applyLocally: false });
+  } catch (e) {
+    r.view.error(e);
+  } finally {
+    r.judging = false;
+  }
 }
 
 // ── 화면에 넘겨줄 값 (서버가 받아 준 값만) ───────────
@@ -250,11 +320,13 @@ function drawGame(r) {
     players: SEATS.map(player),
     mySeat,
     spectator: !mySeat && !!(st.players?.p1 && st.players?.p2),
-    myTurn: st.phase === 'playing' && !!mySeat && st.turn === mySeat,
+    myTurn: st.phase === 'playing' && !st.paused && !!mySeat && st.turn === mySeat,
     turnName: st.turn ? nameOf(st.turn) : null,
     last: st.last ? { ...st.last, name: nameOf(st.last.seat), me: st.last.seat === mySeat } : null,
     winner: st.winner ? { seat: st.winner, name: nameOf(st.winner), me: st.winner === mySeat } : null,
     loser: st.winner ? { name: nameOf(other(st.winner)) } : null,
+    paused: st.paused && st.phase === 'playing' ? { name: nameOf(st.paused.seat), until: st.paused.until, me: st.paused.seat === mySeat } : null,
+    reason: st.reason || null,
     round: st.round || 1,
   });
 }

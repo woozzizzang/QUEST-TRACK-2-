@@ -206,13 +206,68 @@ try {
   check(Object.keys((await read(code + '/state/players'))).length === 2, '자리는 그대로 두 개');
   check(await a.until(`${stateOf('나래')} === 'on'`, 15000) >= 0, 'A 화면: 나래가 다시 들어와 있음');
 
+  // ⑤ 친구가 나갔을 때
+  const P = t => t.ev(`({
+    shown: document.getElementById('pause').checkVisibility(),
+    who: document.getElementById('pauseWho').textContent,
+    left: Number((document.getElementById('pauseLeft').textContent.match(/\\d+/) || [-1])[0]),
+  })`);
+  await b.until(`!document.getElementById('picks').hidden`);
+  await pick(b, 2);
+  check(await gone(a, 2) >= 0, '두 번째 판: 나래가 1~2 를 지움, 가람 차례');
+  // B 가 나감 (다른 주소로 감)
+  let tl = Date.now();
+  await b.send('Page.navigate', { url: 'about:blank' });
+  check(await a.until(`document.getElementById('pause').checkVisibility()`, 15000) >= 0, '나래가 나가면 A 화면에 게임이 멈춤', `${Date.now() - tl}ms`);
+  let pa = await P(a);
+  check(/나래 님이 나갔어요/.test(pa.who) && pa.left >= 18 && pa.left <= 20, '누가 나갔는지와 남은 시간이 보임', `${pa.who} · ${pa.left}초`);
+  check(!(await seen(a, '#picks button')) && await a.ev(`[...document.querySelectorAll('#board .cell')].every(c => c.disabled)`), '멈춘 동안 A 는 단추도 숫자판도 못 누름');
+  check(await tryErase(a, 1) === 'no', '멈춘 동안 (코드로 억지로 해도) 못 지움');
+  const ps = await read(code + '/state/paused');
+  check(ps?.seat === 'p2' && typeof ps.until === 'number', 'state 칸에 paused (나간 자리, 기다리는 끝 시각) 이 적힘', JSON.stringify(ps));
+  await a.shot('5-멈춤-A');
+  await sleep(3000);
+  const pa2 = await P(a);
+  check(pa2.left < pa.left, '남은 시간이 줄어듦', `${pa.left}초 → ${pa2.left}초`);
+  // 20초 안에 돌아옴 → 이어서
+  await b.open(PAGE + '#' + code);
+  check(await a.until(`!document.getElementById('pause').checkVisibility()`, 15000) >= 0, '나래가 돌아오면 A 화면의 멈춤이 사라짐');
+  check(await b.until(`!document.getElementById('room').hidden && !document.getElementById('pause').checkVisibility()`, 15000) >= 0, '돌아온 B 화면도 멈춤 없이 방으로');
+  ga = await G(a); gb = await G(b);
+  check(/내 차례/.test(ga.turn) && /가람 님 차례/.test(gb.turn) && ga.gone === 2 && gb.gone === 2, '하던 데서 이어서: 1~2 지워진 채로 가람 차례', `A: ${ga.turn} ${ga.gone} / B: ${gb.turn} ${gb.gone}`);
+  check(!(await read(code + '/state/paused')), 'state 칸의 paused 가 지워짐');
+  await pick(a, 1);
+  check(await gone(b, 3) >= 0, '이어서 가람이 3 을 지움 (B 화면에도)');
+
+  // 다시 나가서 20초 동안 안 돌아옴 → 남은 사람(가람)이 이김
+  tl = Date.now();
+  await b.send('Page.navigate', { url: 'about:blank' });
+  await a.until(`document.getElementById('pause').checkVisibility()`, 15000);
+  const endMs = await a.until(`document.getElementById('result').checkVisibility()`, 30000);
+  ga = await G(a);
+  check(endMs >= 0 && /내가 이겼어요/.test(ga.result) && /20초 안에 돌아오지 않았어요/.test(ga.result), '20초 동안 안 돌아오면 가람이 이긴 것으로 끝남', `${((Date.now() - tl) / 1000).toFixed(1)}초 · ${ga.result}`);
+  check(nameless(ga.p1) === '가람 2' && nameless(ga.p2) === '나래 0', '점수가 2 : 0 이 됨', `${ga.p1} | ${ga.p2}`);
+  check(await seen(a, '#homeBtn') && !ga.again && !(await seen(a, '#pause')), '"처음 화면으로" 단추가 보이고, 한 판 더·멈춤은 안 보임');
+  const st3b = await read(code + '/state');
+  check(st3b.phase === 'over' && st3b.winner === 'p1' && st3b.reason === 'left' && !st3b.paused, 'state 칸: 끝남, 이긴 자리 p1, reason left', JSON.stringify({ phase: st3b.phase, winner: st3b.winner, reason: st3b.reason }));
+  await a.shot('6-안돌아옴-A');
+  // 늦게 돌아온 B 도 같은 결과를 봄
+  await b.open(PAGE + '#' + code);
+  await b.until(`document.getElementById('result').checkVisibility()`, 15000);
+  gb = await G(b);
+  check(/가람 님이 이겼어요/.test(gb.result) && await seen(b, '#homeBtn') && !gb.again, '늦게 돌아온 B 화면도 "가람 님이 이겼어요" 와 "처음 화면으로"', gb.result);
+  check((await read(code + '/state/phase')) === 'over', '늦게 돌아와도 끝난 판은 다시 열리지 않음');
+  // 처음 화면으로
+  await a.ev(`document.getElementById('homeBtn').click()`);
+  check(await a.until(`!document.getElementById('lobby').hidden && document.getElementById('room').hidden && location.hash === ''`) >= 0, '"처음 화면으로" 를 누르면 방 만들기·들어가기 화면');
+
   await sleep(400);
   await b.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await sleep(300);
-  await b.shot('5-두번째판-B-폰');
+  await b.shot('7-끝-B-폰');
   await b.send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 760, deviceScaleFactor: 1, mobile: false });
 
-  // ⑤ 세 번째 사람은 구경
+  // ⑥ 세 번째 사람은 구경
   // 시험용 브라우저는 두 개뿐이라(새로 로그인하지 않기), 연습 방 하나를 더 만들어서
   // A 와 "가짜 친구" 가 두 자리를 먼저 차지한 것처럼 state 칸을 채워 두고 B 를 세 번째로 들여보낸다.
   await a.open(PAGE);
@@ -240,7 +295,7 @@ try {
   await b.ev(`(async () => { try { await (await import('./realtime.js')).erase(1); } catch {} })()`);
   const st2 = await read(code2 + '/state');
   check(st2.count === 0 && st2.players.p1.uid === uidA && st2.players.p2.uid === 'test-friend' && !st2.players.p3, '구경하는 사람은 (코드로 억지로 해도) 못 지우고 자리도 안 생김');
-  await b.shot('6-구경-B');
+  await b.shot('8-구경-B');
   console.log('방 코드:', code, '/ 구경 시험 방:', code2);
 } catch (e) {
   fail++; console.log('확인 도중 문제:', e.message);

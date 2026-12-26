@@ -65,6 +65,10 @@
   #result.lose { color: var(--bad); }
   #againBtn { font-size: 18px; font-weight: 700; padding: 12px 28px; }
   #againInfo { color: var(--sub); font-size: 14px; margin: 8px 0 0; }
+  #pause { background: #fff6e0; border: 2px solid #f0c24b; border-radius: 12px; padding: 10px 12px; margin: 0 auto 10px; max-width: 420px; }
+  #pause .big { display: block; font-size: 40px; font-weight: 800; color: #8a5a00; font-variant-numeric: tabular-nums; }
+  #pause .help { color: var(--sub); font-size: 14px; }
+  #homeBtn { font-size: 18px; font-weight: 700; padding: 12px 28px; }
 </style>
 </head>
 <body>
@@ -113,6 +117,11 @@
           <div class="seat" id="seat-p2"><span class="name"></span><span class="pts"></span></div>
         </div>
         <p id="turn" aria-live="polite">…</p>
+        <div id="pause" hidden aria-live="polite">
+          <b id="pauseWho"></b>
+          <span class="big" id="pauseLeft"></span>
+          <span class="help">그 안에 돌아오면 하던 데서 이어서 해요. 안 돌아오면 남은 사람이 이겨요.</span>
+        </div>
         <div id="board"></div>
         <p id="last"></p>
         <div class="row picks" id="picks" hidden>
@@ -123,6 +132,7 @@
         <p id="result" hidden></p>
         <button id="againBtn" type="button" hidden>한 판 더</button>
         <p id="againInfo" hidden></p>
+        <button id="homeBtn" type="button" hidden>처음 화면으로</button>
       </div>
     </div>
   </section>
@@ -167,6 +177,7 @@ const view = {
     turn.className = g.myTurn ? 'mine' : '';
     if (g.phase === 'waiting') turn.textContent = `친구를 기다리는 중… (${g.players.filter(Boolean).length}/2)`;
     else if (g.phase === 'over') turn.textContent = `${g.round}번째 판 끝`;
+    else if (g.paused) turn.textContent = '⏸ 게임을 멈췄어요';
     else if (g.myTurn) turn.textContent = '내 차례예요! 1~3개를 지워요';
     else turn.textContent = `${g.turnName} 님 차례예요` + (g.spectator ? ' (구경 중)' : '');
     // 숫자판: 지운 숫자는 줄 긋기, 바로 앞에 지운 숫자는 노랗게, 내 차례면 지울 수 있는 숫자는 파랗게
@@ -188,22 +199,37 @@ const view = {
       b.disabled = to > game.LAST;
       b.textContent = `${n}개 지우기 (${n === 1 ? to : g.count + 1 + '~' + to})`;
     });
-    // 끝났을 때: 이긴 사람, 한 판 더
+    // 친구가 나가서 멈췄을 때: 누가 나갔는지와 남은 시간
+    $('pause').hidden = !g.paused;
+    if (g.paused) $('pauseWho').textContent = g.paused.me ? '내가 나갔다 와서 멈춰 있어요' : `${g.paused.name} 님이 나갔어요. 기다리는 중…`;
+    drawLeft();
+    // 끝났을 때: 이긴 사람, 한 판 더 (친구가 안 돌아와서 끝났으면 처음 화면으로)
     const over = g.phase === 'over' && g.winner;
+    const left = over && g.reason === 'left';
     $('result').hidden = !over;
     $('againBtn').hidden = true;
-    $('againInfo').hidden = !over;
+    $('againInfo').hidden = !over || left;
+    $('homeBtn').hidden = !left;
     if (over) {
       $('result').className = g.mySeat ? (g.winner.me ? 'win' : 'lose') : '';
-      $('result').textContent = (g.winner.me ? '🎉 내가 이겼어요!' : `${g.winner.name} 님이 이겼어요!`) + ` (${g.loser.name} 님이 21 을 지웠어요)`;
+      $('result').textContent = (g.winner.me ? '🎉 내가 이겼어요!' : `${g.winner.name} 님이 이겼어요!`)
+        + (left ? ` (${g.loser.name} 님이 ${game.WAIT_MS / 1000}초 안에 돌아오지 않았어요)` : ` (${g.loser.name} 님이 21 을 지웠어요)`);
       const meP = g.players.find(p => p?.me);
-      $('againBtn').hidden = !meP || meP.again;
+      $('againBtn').hidden = left || !meP || meP.again;
       $('againInfo').textContent = '한 판 더: ' + g.players.map(p => `${p.name}${p.me ? '(나)' : ''} ${p.again ? '✔' : '기다리는 중'}`).join(' · ')
         + (g.spectator ? '' : ' — 둘 다 누르면 새 판이 시작돼요');
     }
   },
   error: showError,
 };
+
+// 남은 시간: 서버가 적어 준 "기다리는 끝 시각" 에서 지금 서버 시각을 빼서 보여 준다.
+function drawLeft() {
+  if (!shown.paused) return;
+  const sec = Math.max(0, Math.ceil((shown.paused.until - game.serverNow()) / 1000));
+  $('pauseLeft').textContent = `남은 시간 ${sec}초`;
+}
+setInterval(drawLeft, 200);
 
 // 숫자판 1~21 만들기 (지울 수 있는 숫자를 눌러도 거기까지 지워짐)
 $('board').replaceChildren(...Array.from({ length: game.LAST }, (_, i) => {
@@ -269,6 +295,18 @@ $('board').addEventListener('click', e => {
 });
 
 // 끝난 뒤 한 판 더 (둘 다 눌러야 새 판)
+// 처음 화면으로 (방에서 나와서 방 만들기·들어가기 화면)
+$('homeBtn').addEventListener('click', () => {
+  game.leaveRoom();
+  history.replaceState(null, '', location.pathname);
+  clearError();
+  $('newCode').textContent = '';
+  $('newCodeHelp').hidden = true;
+  $('joinCode').value = '';
+  $('status').textContent = '준비됐어요. 방을 만들거나 방 코드로 들어가세요.';
+  show('lobby');
+});
+
 $('againBtn').addEventListener('click', async () => {
   clearError();
   $('againBtn').disabled = true;
