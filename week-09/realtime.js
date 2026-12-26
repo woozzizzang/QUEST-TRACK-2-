@@ -29,6 +29,7 @@ export const NAME_MAX = 10;              // 규칙: 별명 1~10글자
 export const LAST = 21;                  // 1 부터 21 까지. 21 을 지운 사람이 진다
 export const MAX_PICK = 3;               // 한 번에 1~3개
 export const WAIT_MS = 20000;            // 게임 중에 친구가 나가면 20초 기다린다
+export const TURN_MS = 10000;            // 한 차례에 10초. 안 고르면 상대에게 차례가 넘어간다
 export const CODE_RE = /^[A-Z0-9]{4}$/;  // 규칙: 방 코드는 대문자·숫자 네 글자
 
 const app = initializeApp(firebaseConfig);
@@ -117,8 +118,8 @@ export async function joinRoom(code, name, view) {
     judge(r);
   }, fail));
 
-  // 기다리는 20초가 끝났는지 0.5초마다 본다.
-  const tick = setInterval(() => judge(r), 500);
+  // 기다리는 20초, 차례 10초가 끝났는지 0.25초마다 본다.
+  const tick = setInterval(() => judge(r), 250);
   r.stops.push(() => clearInterval(tick));
 
   // 서버와 이어질 때마다(처음 · 끊겼다 다시 · 돌아왔을 때) 이 탭의 표시를 새로 단다.
@@ -174,6 +175,9 @@ addEventListener('pageshow', e => { if (e.persisted) goOnline(db); });
 //   round   : 1, 2, 3 …                                몇 번째 판
 //   paused  : { seat, until }                          게임 중에 나간 자리와, 그때까지 기다리는 서버 시각 (나갔을 때만)
 //   reason  : 'left'                                   나간 친구가 20초 안에 안 돌아와서 끝났을 때만
+//   turnUntil : 서버 시각                               이번 차례가 끝나는 시각 (10초 시간제한)
+//   turnLeft  : 0~10000 (ms)                            멈춘 동안 이번 차례에 남아 있던 시간 (멈췄을 때만)
+//   skipped   : 'p1' | 'p2'                             바로 앞 차례에 시간 안에 안 골라서 넘어간 자리
 // 모든 바꾸기는 트랜잭션으로 하고 applyLocally: false 라서, 서버가 받아 준 뒤에만 화면이 바뀐다.
 const SEATS = ['p1', 'p2'];
 const other = seat => (seat === 'p1' ? 'p2' : 'p1');
@@ -189,7 +193,8 @@ async function takeSeat(r) {
     if (!empty) return; // 두 자리가 다 참: 구경
     st.players = { ...st.players, [empty]: { uid: me.uid, name: r.name } };
     if (st.players.p1 && st.players.p2) {
-      Object.assign(st, { phase: 'playing', count: 0, turn: 'p1', starter: 'p1', score: { p1: 0, p2: 0 }, round: 1 });
+      Object.assign(st, { phase: 'playing', count: 0, turn: 'p1', starter: 'p1', score: { p1: 0, p2: 0 }, round: 1,
+        turnUntil: serverNow() + TURN_MS });
     } else {
       st.phase = 'waiting';
     }
@@ -210,13 +215,16 @@ export async function erase(n) {
     if (to > LAST) return; // 21 을 넘어서 지울 수는 없음
     st.count = to;
     st.last = { seat, from, to };
+    st.skipped = null;
     if (to === LAST) {            // 21 을 지웠으면 내가 짐
       st.phase = 'over';
       st.winner = other(seat);
       st.score = { ...st.score, [st.winner]: (st.score?.[st.winner] || 0) + 1 };
       st.turn = null;
+      st.turnUntil = null;
     } else {
       st.turn = other(seat);
+      st.turnUntil = serverNow() + TURN_MS; // 상대 차례 10초 새로 시작
     }
     return st;
   }, { applyLocally: false });
@@ -235,13 +243,16 @@ export async function again() {
     if (st.again.p1 && st.again.p2) {
       const starter = other(st.starter || 'p2');
       Object.assign(st, { phase: 'playing', count: 0, turn: starter, starter, round: (st.round || 1) + 1,
-        last: null, winner: null, again: null, reason: null, paused: null });
+        last: null, winner: null, again: null, reason: null, paused: null,
+        turnUntil: serverNow() + TURN_MS, turnLeft: null, skipped: null });
     }
     return st;
   }, { applyLocally: false });
 }
 
-// ── 친구가 나갔을 때 ─────────────────────────────────
+// ── 친구가 나갔을 때 · 차례 시간제한 ──────────────────
+// 차례마다 10초(turnUntil). 시간이 지나면 선수 누구든 먼저 본 쪽이 차례를 상대에게 넘긴다(skipped).
+// 게임이 멈추면 남은 시간을 turnLeft 에 적어 두고, 이어서 할 때 거기부터 다시 센다.
 // 게임 중에 선수 한 명의 탭이 모두 닫히면(online 칸에서 사라지면) 남은 선수가 state.paused 를 적어 게임을 멈춘다.
 //  · 20초 안에 돌아오면 (누구든 먼저 본 선수가) paused 를 지워서 하던 데서 이어 한다.
 //  · 20초가 지나도 안 돌아오면 남은 선수가 자기가 이긴 것으로 끝낸다 (reason: 'left').
@@ -262,11 +273,17 @@ async function judge(r) {
   if (st.paused) {
     const pausedSeat = st.paused.seat;
     if (isOnline(r, uidOf(pausedSeat))) {
-      change = s => { if (s?.paused?.seat !== pausedSeat) return; s.paused = null; return s; };          // 돌아옴 → 이어서
+      change = s => {                                                                                    // 돌아옴 → 이어서
+        if (s?.paused?.seat !== pausedSeat) return;
+        s.paused = null;
+        s.turnUntil = serverNow() + (typeof s.turnLeft === 'number' ? s.turnLeft : TURN_MS); // 멈췄던 시간부터 다시
+        s.turnLeft = null;
+        return s;
+      };
     } else if (pausedSeat !== mySeat && serverNow() >= st.paused.until) {
       change = s => {                                                                                    // 시간 끝 → 내가 이김
         if (s?.phase !== 'playing' || s.paused?.seat !== pausedSeat || serverNow() < s.paused.until) return;
-        Object.assign(s, { phase: 'over', winner: mySeat, reason: 'left', turn: null, paused: null });
+        Object.assign(s, { phase: 'over', winner: mySeat, reason: 'left', turn: null, paused: null, turnUntil: null, turnLeft: null });
         s.score = { ...s.score, [mySeat]: (s.score?.[mySeat] || 0) + 1 };
         return s;
       };
@@ -277,6 +294,24 @@ async function judge(r) {
       change = s => {                                                                                    // 친구가 나감 → 멈춤
         if (s?.phase !== 'playing' || s.paused) return;
         s.paused = { seat: opp, until: serverNow() + WAIT_MS };
+        // 차례 타이머도 멈춤: 남아 있던 시간을 적어 두고 끝 시각은 지움
+        s.turnLeft = typeof s.turnUntil === 'number' ? Math.max(0, Math.min(TURN_MS, s.turnUntil - serverNow())) : TURN_MS;
+        s.turnUntil = null;
+        return s;
+      };
+    } else if (typeof st.turnUntil !== 'number') {
+      change = s => {                                                                                    // 타이머가 없는 판(예전 판) → 지금부터 10초
+        if (s?.phase !== 'playing' || s.paused || typeof s.turnUntil === 'number') return;
+        s.turnUntil = serverNow() + TURN_MS;
+        return s;
+      };
+    } else if (serverNow() >= st.turnUntil) {
+      const until = st.turnUntil, turn = st.turn;
+      change = s => {                                                                                    // 10초 안에 안 고름 → 상대 차례
+        if (s?.phase !== 'playing' || s.paused || s.turnUntil !== until || s.turn !== turn) return;
+        s.skipped = turn;
+        s.turn = other(turn);
+        s.turnUntil = serverNow() + TURN_MS;
         return s;
       };
     }
@@ -327,6 +362,9 @@ function drawGame(r) {
     loser: st.winner ? { name: nameOf(other(st.winner)) } : null,
     paused: st.paused && st.phase === 'playing' ? { name: nameOf(st.paused.seat), until: st.paused.until, me: st.paused.seat === mySeat } : null,
     reason: st.reason || null,
+    turnUntil: typeof st.turnUntil === 'number' ? st.turnUntil : null,
+    turnLeft: typeof st.turnLeft === 'number' ? st.turnLeft : null,
+    skipped: st.skipped ? { name: nameOf(st.skipped), me: st.skipped === mySeat } : null,
     round: st.round || 1,
   });
 }

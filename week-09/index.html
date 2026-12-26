@@ -68,6 +68,15 @@
   #pause { background: #fff6e0; border: 2px solid #f0c24b; border-radius: 12px; padding: 10px 12px; margin: 0 auto 10px; max-width: 420px; }
   #pause .big { display: block; font-size: 40px; font-weight: 800; color: #8a5a00; font-variant-numeric: tabular-nums; }
   #pause .help { color: var(--sub); font-size: 14px; }
+  #timer { display: flex; align-items: center; gap: 10px; max-width: 420px; margin: 0 auto 10px; }
+  #timer .track { flex: 1; height: 14px; background: #e6e9f0; border-radius: 99px; overflow: hidden; }
+  #timerFill { display: block; height: 100%; width: 100%; border-radius: 99px; background: var(--on); }
+  #timer.warn #timerFill { background: #e8a317; }
+  #timer.hurry #timerFill { background: var(--bad); }
+  #timer.hurry #timerText { color: var(--bad); }
+  #timer.stop #timerFill { background: var(--off); }
+  #timerText { min-width: 6.5em; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+  #last.skip { color: var(--bad); font-weight: 700; }
   #homeBtn { font-size: 18px; font-weight: 700; padding: 12px 28px; }
 </style>
 </head>
@@ -117,6 +126,7 @@
           <div class="seat" id="seat-p2"><span class="name"></span><span class="pts"></span></div>
         </div>
         <p id="turn" aria-live="polite">…</p>
+        <div id="timer" hidden><div class="track"><i id="timerFill"></i></div><span id="timerText"></span></div>
         <div id="pause" hidden aria-live="polite">
           <b id="pauseWho"></b>
           <span class="big" id="pauseLeft"></span>
@@ -190,7 +200,10 @@ const view = {
       cell.className = 'cell' + (gone ? ' gone' : '') + (just ? ' just' : '') + (can ? ' can' : '') + (n === game.LAST ? ' end' : '');
       cell.disabled = !can;
     });
-    $('last').textContent = !g.last ? (g.phase === 'playing' ? `${g.round}번째 판 시작!` : '')
+    $('last').className = g.skipped ? 'skip' : '';
+    $('last').textContent = g.skipped
+      ? `⏰ ${g.skipped.me ? '내가' : g.skipped.name + ' 님이'} ${game.TURN_MS / 1000}초 안에 안 골라서 차례가 넘어갔어요`
+      : !g.last ? (g.phase === 'playing' ? `${g.round}번째 판 시작!` : '')
       : `${g.last.me ? '내가' : g.last.name + ' 님이'} ${g.last.from === g.last.to ? g.last.from : g.last.from + '~' + g.last.to} 을 지웠어요`;
     // 지우기 단추 (내 차례일 때만)
     $('picks').hidden = !g.myTurn;
@@ -203,6 +216,7 @@ const view = {
     $('pause').hidden = !g.paused;
     if (g.paused) $('pauseWho').textContent = g.paused.me ? '내가 나갔다 와서 멈춰 있어요' : `${g.paused.name} 님이 나갔어요. 기다리는 중…`;
     drawLeft();
+    drawTimer();
     // 끝났을 때: 이긴 사람, 한 판 더 (친구가 안 돌아와서 끝났으면 처음 화면으로)
     const over = g.phase === 'over' && g.winner;
     const left = over && g.reason === 'left';
@@ -230,6 +244,21 @@ function drawLeft() {
   $('pauseLeft').textContent = `남은 시간 ${sec}초`;
 }
 setInterval(drawLeft, 200);
+
+// 차례 시간제한: 서버가 적어 준 "차례 끝 시각" 으로 막대와 초를 그린다. 멈췄을 때는 남아 있던 시간에서 멈춤.
+function drawTimer() {
+  const g = shown;
+  const on = g.phase === 'playing' && (g.turnUntil !== null || g.turnLeft !== null);
+  $('timer').hidden = !on;
+  if (!on) return;
+  const stop = !!g.paused;
+  const ms = stop ? (g.turnLeft ?? game.TURN_MS) : Math.max(0, g.turnUntil - game.serverNow());
+  const sec = Math.ceil(ms / 1000);
+  $('timerFill').style.width = `${Math.min(100, (ms / game.TURN_MS) * 100)}%`;
+  $('timer').className = stop ? 'stop' : sec <= 3 ? 'hurry' : sec <= 5 ? 'warn' : '';
+  $('timerText').textContent = stop ? `⏸ ${sec}초에서 멈춤` : `⏱ ${sec}초`;
+}
+setInterval(drawTimer, 100);
 
 // 숫자판 1~21 만들기 (지울 수 있는 숫자를 눌러도 거기까지 지워짐)
 $('board').replaceChildren(...Array.from({ length: game.LAST }, (_, i) => {
